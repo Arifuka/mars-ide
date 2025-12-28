@@ -1,0 +1,549 @@
+# ==============================================================================
+# CSCI 3301 Project: Sleep Quality Monitor (FINAL VERSION)
+# group member: farah, anisya, ami, saidatul
+# ------------------------------------------------------------------------------
+
+
+            .data
+
+    msg_welcome:    .asciiz "\n[OLED] Sleep Monitor System Starting...\n"
+    msg_init:       .asciiz "[SYSTEM] Initializing Sensors (HR, Motion, Temp)...\n"
+    msg_prompt:     .asciiz "\n[OLED] Press 1 to START Sleeping (0 to Exit): "
+    msg_monitor:    .asciiz "\n[OLED] Monitoring Sleep... zzz...\n"
+    msg_led_normal: .asciiz " [LED] Blink... (Status: normal)\n"
+    
+
+    prompt_hr:      .asciiz "\n[SENSOR] Enter Heart Rate (BPM): "
+    prompt_motion:  .asciiz "[SENSOR] Enter Motion (0-10): "
+    prompt_temp:    .asciiz "[SENSOR] Enter Body Temp (Celsius): "
+    
+    # Loop Control Strings 
+    msg_invalid:    .asciiz "\n[ERROR] Invalid Sensor Reading! Discarding data...\n"
+    msg_continue:   .asciiz "\n[USER] Are you still sleeping? (1=Yes, 0=Wake Up): "
+    msg_stop:       .asciiz "\n[SYSTEM] Sleep Monitoring Stopped.\n"
+    msg_analyzing:  .asciiz "[SYSTEM] Calling Analysis Modules...\n"
+
+    # Analysis Variables (Initialized to 0)
+    totalHR:        .word 0  
+    totalMotion:    .word 0   
+    totalTemp:      .word 0   
+    count:          .word 0    
+    
+    # Memory to store calculated scores
+    HR_Score_mem:      .word 0
+    Motion_Score_mem:  .word 0
+    Temp_Score_mem:    .word 0
+    OverallScore_mem:  .word 0
+
+    # Storage Arrays (100 entries max)
+    MAX_LOG:        .word 100
+    hr_log:         .space 400       
+    motion_log:     .space 400
+    temp_log:       .space 400
+    log_count:      .word 0
+
+    # Buzzer Message
+    msg_buzzer:     .asciiz "\n[BUZZER] ALERT! Critical HR or Temp\n"
+
+    # Output Strings 
+    excellent_str:  .asciiz "OLED: Excellent Sleep\n"
+    moderate_str:   .asciiz "OLED: Moderate Sleep\n"
+    poor_str:       .asciiz "OLED: Poor Sleep\n"
+
+    led_green_str:  .asciiz "LED: steady green\n"
+    led_yellow_str: .asciiz "LED: yellow blink\n"
+    led_red_str:    .asciiz "LED: red blink\n"
+
+    newline_str:       .asciiz "\n"
+    summary_start_str: .asciiz "Sleep Summary\n"
+    hr_label_str:      .asciiz "HR_Score: "
+    motion_label_str:  .asciiz "Motion_Score: "
+    temp_label_str:    .asciiz "Temp_Score: "
+    overall_label_str: .asciiz "OverallScore: "
+
+            .text
+            .globl main
+
+# ------------------------------------------------------------------------------
+# MAIN MODULE
+# ------------------------------------------------------------------------------
+main:
+
+    # START & LED DISPLAY
+    li $v0, 4                   
+    la $a0, msg_welcome         
+    syscall
+
+    # INITIALIZE SENSORS
+    li $v0, 4
+    la $a0, msg_init
+    syscall
+
+    # PROMPT LED DISPLAY "PRESS START"
+start_prompt:
+    li $v0, 4
+    la $a0, msg_prompt
+    syscall
+
+    # Read User Input (1 to Start)
+    li $v0, 5                   
+    syscall
+    move $t0, $v0               
+
+    bne $t0, 1, end_program     
+
+    # DISPLAY "MONITORING SLEEP"
+    li $v0, 4
+    la $a0, msg_monitor
+    syscall
+
+# MAIN LOOP
+monitoring_loop:
+    
+    # 1. Read Heart Rate
+    li $v0, 4
+    la $a0, prompt_hr
+    syscall
+    li $v0, 5
+    syscall
+    move $s0, $v0               # Save HR in $s0 
+
+    # 2. Read Motion (Moved to $s1)
+    li $v0, 4
+    la $a0, prompt_motion
+    syscall
+    li $v0, 5
+    syscall
+    move $s1, $v0               # Save Motion in $s1
+
+    # 3. Read Temperature (Moved to $s2)
+    li $v0, 4
+    la $a0, prompt_temp
+    syscall
+    li $v0, 5
+    syscall
+    move $s2, $v0               # Save Temp in $s2
+
+    # --- VALIDATE READINGS ---
+    
+    # Check HR (Valid: 0 to 250)
+    bltz $s0, input_invalid     
+    li $t1, 250
+    bgt $s0, $t1, input_invalid 
+
+    # Check Motion (Valid: 0 to 10)
+    bltz $s1, input_invalid
+    li $t1, 10
+    bgt $s1, $t1, input_invalid 
+
+    # Check Temperature (Valid Sanity Check: 0 to 50)
+    bltz $s2, input_invalid
+    li $t1, 50
+    bgt $s2, $t1, input_invalid 
+
+    # If data is VALID, may proceed.
+    j data_is_valid
+
+input_invalid:
+    li $v0, 4
+    la $a0, msg_invalid
+    syscall
+    j monitoring_loop           
+
+data_is_valid:
+    # CALL SAVEDATA
+    jal SaveData           
+
+    # LED Blink Normal Sleep
+    li $v0, 4
+    la $a0, msg_led_normal  
+    syscall
+    
+    # --- CRITICAL THRESHOLDS CHECK ---
+    
+    # Check Heart Rate (< 50 or > 120)
+    li $t1, 50
+    blt $s0, $t1, call_buzzer   
+    li $t1, 120
+    bgt $s0, $t1, call_buzzer   
+
+    # Check Temperature (< 35 or > 38.5)
+    li $t1, 35
+    blt $s2, $t1, call_buzzer   
+    
+    # Check if > 38 (Approximating 38.5 for integer inputs)
+    li $t1, 38
+    bgt $s2, $t1, call_buzzer   
+
+    # If all is good, skip the buzzer
+    j continue_loop
+
+call_buzzer:
+    jal BuzzerAlert 
+    j continue_loop 
+
+continue_loop:
+    # Stop sleep session?
+    li $v0, 4
+    la $a0, msg_continue
+    syscall
+    
+    li $v0, 5                   # Read input (1 or 0)
+    syscall
+    
+    beq $v0, 1, monitoring_loop
+
+    # STOP MONITORING & ANALYZE
+    li $v0, 4
+    la $a0, msg_stop
+    syscall
+
+    li $v0, 4
+    la $a0, msg_analyzing
+    syscall
+
+    # CALL ANALYSIS
+    jal AnalyzeSleep
+
+end_program:
+    li $v0, 10                  # Syscall to exit
+    syscall
+
+# ------------------------------------------------------------------------------
+# SUBROUTINE: SAVEDATA
+# ------------------------------------------------------------------------------
+SaveData:
+        # Load current log_count
+        la  $t0, log_count
+        lw  $t1, 0($t0)
+
+        # Load MAX_LOG
+        la  $t2, MAX_LOG
+        lw  $t3, 0($t2)
+
+        # If index >= MAX_LOG -> skip saving
+        li  $t9, 0 
+        # Using simple compare logic (simulated blt)
+        slt $t9, $t1, $t3
+        beq $t9, $zero, SD_return
+
+SD_ok:
+        # offset = index * 4
+        sll $t4, $t1, 2
+
+        # Save HR ($s0)
+        la  $t5, hr_log
+        add $t6, $t5, $t4
+        sw  $s0, 0($t6)
+
+        # Save Motion ($s1)
+        la  $t5, motion_log
+        add $t6, $t5, $t4
+        sw  $s1, 0($t6)
+
+        # Save Temperature ($s2)
+        la  $t5, temp_log
+        add $t6, $t5, $t4
+        sw  $s2, 0($t6)
+
+        # Increment log_count
+        addi $t1, $t1, 1
+        sw   $t1, 0($t0)
+
+        # Update Running Totals
+        lw  $t7, totalHR
+        add $t7, $t7, $s0
+        sw  $t7, totalHR
+
+        lw  $t7, totalMotion
+        add $t7, $t7, $s1
+        sw  $t7, totalMotion
+
+        lw  $t7, totalTemp
+        add $t7, $t7, $s2
+        sw  $t7, totalTemp
+
+        lw  $t7, count
+        addi $t7, $t7, 1
+        sw  $t7, count
+
+SD_return:
+        jr  $ra
+
+# ------------------------------------------------------------------------------
+# SUBROUTINE: ANALYZESLEEP
+# ------------------------------------------------------------------------------
+AnalyzeSleep:
+    # Save stack
+    addi $sp, $sp, -28    
+    sw $ra, 24($sp)
+    sw $s0, 20($sp)
+    sw $s1, 16($sp)
+    sw $s2, 12($sp)
+    sw $s3, 8($sp)
+    sw $s4, 4($sp)
+    sw $s5, 0($sp)
+
+    # Load totals
+    lw $t0, totalHR     
+    lw $t1, totalMotion 
+    lw $t2, totalTemp   
+    lw $t3, count       
+
+    # Check zero count
+    bne $t3, $zero, L_ComputeAverages
+    li $v0, 4
+    la $a0, newline_str
+    syscall
+    j L_Return
+
+L_ComputeAverages:
+    div $t0, $t3
+    mflo $s0            # AvgHR
+
+    div $t1, $t3
+    mflo $s1            # AvgMotion
+
+    div $t2, $t3
+    mflo $s2            # AvgTemp
+    
+    # Calculate HR Score
+    move $a0, $s0       
+    jal AnalyzeHR       
+    move $s3, $v0       
+    sw $s3, HR_Score_mem 
+
+    # Calculate Motion Score
+    move $a0, $s1       
+    jal AnalyzeMotion
+    move $s4, $v0       
+    sw $s4, Motion_Score_mem 
+
+    # Calculate Temp Score
+    move $a0, $s2       
+    jal AnalyzeTemp
+    move $s5, $v0      
+    sw $s5, Temp_Score_mem 
+
+    # Overall Score = (S1+S2+S3)/3
+    add $t4, $s3, $s4
+    add $t4, $t4, $s5
+    li $t5, 3
+    div $t4, $t5
+    mflo $s6            
+    sw $s6, OverallScore_mem 
+
+    # Scoring Logic
+    li $t7, 70
+    bgt $s6, $t7, L_ExcellentSleep
+
+    li $t7, 40
+    blt $s6, $t7, L_PoorSleep
+
+L_ModerateSleep:
+    li $v0, 4
+    la $a0, moderate_str
+    syscall
+    li $v0, 4
+    la $a0, led_yellow_str
+    syscall
+    j L_DisplaySummary
+
+L_ExcellentSleep:
+    li $v0, 4
+    la $a0, excellent_str
+    syscall
+    li $v0, 4
+    la $a0, led_green_str
+    syscall
+    j L_DisplaySummary
+
+L_PoorSleep:
+    li $v0, 4
+    la $a0, poor_str
+    syscall
+    li $v0, 4
+    la $a0, led_red_str
+    syscall
+
+L_DisplaySummary:
+    # Header
+    li $v0, 4
+    la $a0, summary_start_str
+    syscall
+
+    # HR
+    li $v0, 4
+    la $a0, hr_label_str
+    syscall
+    li $v0, 1
+    move $a0, $s3 
+    syscall
+
+    # Motion
+    li $v0, 4
+    la $a0, motion_label_str
+    syscall
+    li $v0, 1
+    move $a0, $s4 
+    syscall
+
+    # Temp
+    li $v0, 4
+    la $a0, temp_label_str
+    syscall
+    li $v0, 1
+    move $a0, $s5 
+    syscall
+
+    # Overall
+    li $v0, 4
+    la $a0, overall_label_str
+    syscall
+    li $v0, 1
+    move $a0, $s6 
+    syscall
+    
+    li $v0, 4
+    la $a0, newline_str
+    syscall
+
+L_Return:
+    lw $s5, 0($sp)
+    lw $s4, 4($sp)
+    lw $s3, 8($sp)
+    lw $s2, 12($sp)
+    lw $s1, 16($sp)
+    lw $s0, 20($sp)
+    lw $ra, 24($sp)
+    addi $sp, $sp, 28
+    jr $ra              
+
+# ------------------------------------------------------------------------------
+# SCORING FUNCTIONS
+# ------------------------------------------------------------------------------
+
+# --- AnalyzeHR ---
+AnalyzeHR:
+        move $t0, $a0          # Heart Rate
+
+        # 55-75 -> 100
+        li $t1, 55
+        blt $t0, $t1, AHR_low1
+        li $t2, 76
+        blt $t0, $t2, AHR_100
+
+AHR_low1:
+        # 50-54 -> 70
+        li $t3, 50
+        blt $t0, $t3, AHR_low2
+        li $t4, 55
+        blt $t0, $t4, AHR_70
+
+        # 76-85 -> 70
+        li $t5, 76
+        blt $t0, $t5, AHR_low2
+        li $t6, 86
+        blt $t0, $t6, AHR_70
+
+AHR_low2:
+        # 45-49 -> 40
+        li $t7, 45
+        blt $t0, $t7, AHR_10
+        li $t8, 50
+        blt $t0, $t8, AHR_40
+
+        # 86-95 -> 40
+        li $t9, 86
+        blt $t0, $t9, AHR_10
+        li $t1, 96
+        blt $t0, $t1, AHR_40
+
+AHR_10:
+        li $v0, 10
+        jr $ra
+AHR_40:
+        li $v0, 40
+        jr $ra
+AHR_70:
+        li $v0, 70
+        jr $ra
+AHR_100:
+        li $v0, 100
+        jr $ra
+
+# --- AnalyzeMotion ---
+AnalyzeMotion:
+        move $t0, $a0           # AvgMotion
+
+        # <= 5 -> 100
+        li $t1, 5
+        ble $t0, $t1, AM_100
+
+        # 6-10 -> 70
+        li $t1, 10
+        ble $t0, $t1, AM_70
+
+        # 11-15 -> 40
+        li $t1, 15
+        ble $t0, $t1, AM_40
+
+        # Else -> 10
+AM_10:  li $v0, 10
+        jr $ra
+AM_100: li $v0, 100
+        jr $ra
+AM_70:  li $v0, 70
+        jr $ra
+AM_40:  li $v0, 40
+        jr $ra
+
+# --- AnalyzeTemp ---
+AnalyzeTemp:
+        move $t0, $a0           # AvgTemp
+
+        # 36-37 -> 100 (Approx 36.0 - 37.5)
+        li $t1, 36
+        blt $t0, $t1, AT_Check70
+        li $t2, 37
+        ble $t0, $t2, AT_100
+
+AT_Check70:
+        # 35 or 38 -> 70 (Approx 35.5-36.0 and 37.5-38.0)
+        li $t1, 35
+        blt $t0, $t1, AT_Check40
+        li $t2, 36
+        blt $t0, $t2, AT_70     
+        
+        li $t3, 38
+        ble $t0, $t3, AT_70     
+
+AT_Check40:
+        # Lower ranges -> 40
+        li $t1, 35
+        blt $t0, $t1, AT_10     
+        li $t2, 38
+        bgt $t0, $t2, AT_CheckHigh40
+     
+        j AT_40                 
+
+AT_CheckHigh40:
+        # Check exactly 38?
+        li $t3, 38
+        beq $t0, $t3, AT_40
+
+AT_10:  li $v0, 10              
+        jr $ra
+AT_40:  li $v0, 40              
+        jr $ra
+AT_70:  li $v0, 70             
+        jr $ra
+AT_100: li $v0, 100            
+        jr $ra
+
+# --- BuzzerAlert ---
+BuzzerAlert:
+        li $v0, 4
+        la $a0, msg_buzzer
+        syscall
+        jr $ra
